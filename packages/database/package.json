@@ -1,0 +1,14 @@
+{
+  "name": "database",
+  "version": "0.0.0",
+  "private": true,
+  
+  "type": "module",
+  "scripts": {
+    "contract:emit": "prisma contract emit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "prisma": "^8.0.0-rc.43"
+  }
+}

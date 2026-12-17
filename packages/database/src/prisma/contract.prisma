@@ -1,0 +1,457 @@
+// use prisma-8
+
+
+
+
+enum Verdict {
+  PRESERVED
+  VIOLATED
+  INSUFFICIENT_CONTEXT
+}
+
+enum Severity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum Category {
+  IDEMPOTENCY
+  AUTHORIZATION
+  ATOMICITY
+  STATE_TRANSITION
+  DATA_INTEGRITY
+  BUSINESS_CONSTRAINT
+}
+
+enum RunStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum ReviewStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum DatasetSplit {
+  TRAIN
+  VALIDATION
+  TEST
+}
+
+enum PredictionStatus {
+  VALID
+  INVALID_OUTPUT
+  PROVIDER_ERROR
+}
+
+// ==========================================
+// USER AND PROJECT MANAGEMENT
+// ==========================================
+
+model User {
+  id        String   @id @onCreate(uuid())
+  email     String   @unique
+  name      String?
+
+  projects  Project[]
+  feedback  Feedback[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+}
+
+model Project {
+  id          String @id @onCreate(uuid())
+  ownerId     String
+  name        String
+  description String?
+
+  owner        User          @relation(fields: [ownerId], references: [id])
+  repositories Repository[]
+  requirements Requirement[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  @@index([ownerId])
+}
+
+model Repository {
+  id            String @id @onCreate(uuid())
+  projectId     String
+  githubId      String
+  fullName      String
+  defaultBranch String
+
+  project      Project       @relation(fields: [projectId], references: [id])
+  pullRequests PullRequest[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  @@unique([projectId, githubId])
+}
+
+// ==========================================
+// BUSINESS INTENT MANAGEMENT
+// ==========================================
+
+model Requirement {
+  id        String  @id @onCreate(uuid())
+  projectId String
+  key       String
+  active    Boolean @default(true)
+
+  project  Project              @relation(fields: [projectId], references: [id])
+  versions RequirementVersion[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  @@unique([projectId, key])
+}
+
+model RequirementVersion {
+  id            String   @id @onCreate(uuid())
+  requirementId String
+  version       Int
+  description   String
+  category      Category
+  sourceUrl     String?
+
+  requirement Requirement @relation(fields: [requirementId], references: [id])
+  findings    Finding[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([requirementId, version])
+}
+
+// ==========================================
+// PULL REQUEST AND SEMANTIC ANALYSIS
+// ==========================================
+
+model PullRequest {
+  id           String @id @onCreate(uuid())
+  repositoryId String
+  number       Int
+  title        String
+  url          String
+
+  repository Repository    @relation(fields: [repositoryId], references: [id])
+  analyses   AnalysisRun[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  @@unique([repositoryId, number])
+}
+
+model AnalysisRun {
+  id             String @id @onCreate(uuid())
+  pullRequestId  String
+  modelVersionId String
+
+  baseSha       String
+  headSha       String
+  inputSnapshot Json
+  output        Json?
+
+  status    RunStatus @default(PENDING)
+  verdict   Verdict?
+  error     String?
+  latencyMs Int?
+
+  pullRequest  PullRequest  @relation(fields: [pullRequestId], references: [id])
+  modelVersion ModelVersion @relation(fields: [modelVersionId], references: [id])
+
+  findings Finding[]
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([pullRequestId, headSha])
+  @@index([modelVersionId])
+}
+
+model Finding {
+  id                   String @id @onCreate(uuid())
+  analysisRunId        String
+  requirementVersionId String
+
+  category       Category
+  severity       Severity
+  explanation    String
+  businessImpact String
+  suggestedFix   String?
+
+  analysisRun AnalysisRun @relation(fields: [analysisRunId], references: [id])
+
+  requirementVersion RequirementVersion @relation(
+    fields: [requirementVersionId],
+    references: [id]
+  )
+
+  evidence Evidence[]
+  feedback Feedback[]
+
+  createdAt DateTime @default(now())
+
+  @@index([analysisRunId])
+  @@index([requirementVersionId])
+}
+
+model Evidence {
+  id          String @id @onCreate(uuid())
+  findingId   String
+
+  filePath    String
+  commitSha   String
+  startLine   Int
+  endLine     Int
+  snippet     String
+  explanation String
+
+  finding Finding @relation(fields: [findingId], references: [id])
+
+  @@index([findingId])
+}
+
+// ==========================================
+// ADAPTIVE FEEDBACK SYSTEM
+// ==========================================
+
+model Feedback {
+  id       String @id @onCreate(uuid())
+  findingId String
+  authorId  String
+
+  correctedVerdict Verdict
+  explanation      String
+  correctedOutput  Json?
+
+  status ReviewStatus @default(PENDING)
+
+  finding Finding @relation(fields: [findingId], references: [id])
+  author  User    @relation(fields: [authorId], references: [id])
+
+  records DatasetRecord[]
+
+  createdAt DateTime @default(now())
+  updatedAt temporal.UpdatedAt
+
+  @@index([findingId])
+  @@index([authorId])
+}
+
+// ==========================================
+// DATASET ENGINEERING
+// ==========================================
+
+model Dataset {
+  id          String @id @onCreate(uuid())
+  name        String @unique
+  description String?
+
+  versions DatasetVersion[]
+
+  createdAt DateTime @default(now())
+}
+
+model DatasetVersion {
+  id            String @id @onCreate(uuid())
+  datasetId     String
+
+  version       Int
+  schemaVersion String
+  manifestHash  String?
+  artifactUri   String?
+  frozenAt      DateTime?
+
+  dataset Dataset @relation(fields: [datasetId], references: [id])
+
+  records       DatasetRecord[]
+  trainingRuns  TrainingRun[]
+  benchmarkRuns BenchmarkRun[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([datasetId, version])
+}
+
+model DatasetRecord {
+  id               String @id @onCreate(uuid())
+  datasetVersionId String
+  feedbackId       String?
+
+  recordKey        String
+  familyId         String
+  pairId           String?
+  sourceRepository String?
+  contentHash      String
+
+  category Category
+  split    DatasetSplit
+
+  input           Json
+  expectedOutput  Json
+  expectedVerdict Verdict
+
+  status ReviewStatus @default(PENDING)
+
+  datasetVersion DatasetVersion @relation(
+    fields: [datasetVersionId],
+    references: [id]
+  )
+
+  feedback Feedback? @relation(fields: [feedbackId], references: [id])
+
+  verifications    VerificationResult[]
+  benchmarkResults BenchmarkResult[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([datasetVersionId, recordKey])
+  @@unique([datasetVersionId, contentHash])
+  @@index([datasetVersionId, split, familyId])
+  @@index([datasetVersionId, pairId])
+  @@index([feedbackId])
+}
+
+model VerificationResult {
+  id              String @id @onCreate(uuid())
+  recordId        String
+  method          String
+  passed          Boolean
+  verifierVersion String
+  details         Json?
+
+  record DatasetRecord @relation(fields: [recordId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([recordId])
+}
+
+// ==========================================
+// ADAPTION MODEL TRAINING
+// ==========================================
+
+model TrainingRun {
+  id               String @id @onCreate(uuid())
+  datasetVersionId String
+
+  externalRunId String? @unique
+  baseModel     String
+
+  status        RunStatus @default(PENDING)
+  configuration Json
+  metrics       Json?
+  error         String?
+
+  datasetVersion DatasetVersion @relation(
+    fields: [datasetVersionId],
+    references: [id]
+  )
+
+  models ModelVersion[]
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([datasetVersionId])
+}
+
+model ModelVersion {
+  id            String @id @onCreate(uuid())
+  trainingRunId String?
+
+  name       String
+  version    String
+  provider   String
+  modelRef   String
+  revision   String?
+  weightsUri String?
+  license    String?
+
+  trainingRun TrainingRun? @relation(
+    fields: [trainingRunId],
+    references: [id]
+  )
+
+  analyses   AnalysisRun[]
+  benchmarks BenchmarkRun[]
+
+  createdAt DateTime @default(now())
+
+  @@unique([name, version])
+  @@index([trainingRunId])
+}
+
+// ==========================================
+// INTENTBENCH EVALUATION
+// ==========================================
+
+model BenchmarkRun {
+  id               String @id @onCreate(uuid())
+  modelVersionId   String
+  datasetVersionId String
+
+  split            DatasetSplit
+  evaluatorVersion String
+  configuration    Json
+
+  status  RunStatus @default(PENDING)
+  metrics Json?
+
+  modelVersion ModelVersion @relation(
+    fields: [modelVersionId],
+    references: [id]
+  )
+
+  datasetVersion DatasetVersion @relation(
+    fields: [datasetVersionId],
+    references: [id]
+  )
+
+  results BenchmarkResult[]
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([modelVersionId, datasetVersionId])
+}
+
+model BenchmarkResult {
+  id             String @id @onCreate(uuid())
+  benchmarkRunId String
+  recordId       String
+
+  status           PredictionStatus
+  predictedVerdict Verdict?
+  prediction       Json?
+
+  correct         Boolean
+  evidenceCorrect Boolean?
+  latencyMs       Int?
+  error           String?
+
+  benchmarkRun BenchmarkRun @relation(
+    fields: [benchmarkRunId],
+    references: [id]
+  )
+
+  record DatasetRecord @relation(fields: [recordId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@unique([benchmarkRunId, recordId])
+  @@index([recordId])
+}
