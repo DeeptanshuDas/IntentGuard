@@ -1,159 +1,85 @@
-# Turborepo starter
+# IntentGuard
 
-This Turborepo starter is maintained by the Turborepo core team.
+IntentGuard is a project for reviewing pull requests against business requirements. For example, if inventory must never fall below zero, a review should identify the requirement, cite the changed code, and explain whether the change preserves that rule.
 
-## Using this example
+Today you can **validate a proposed review**, run the contract tests, and initialize the PostgreSQL schema. The web and docs apps are Next.js starters. The Bun backend prints a greeting and exits. Automated pull request ingestion, model inference, and an end-to-end review UI are still to come.
 
-Run the following command:
+## Quick start
 
-```sh
-npx create-turbo@latest
-```
-
-## What's inside?
-
-This Turborepo includes the following packages/apps:
-
-### Apps and Packages
-
-- `docs`: a [Next.js](https://nextjs.org/) app
-- `web`: another [Next.js](https://nextjs.org/) app
-- `@repo/ui`: a stub React component library shared by both `web` and `docs` applications
-- `@repo/eslint-config`: `eslint` configurations (includes `@next/eslint-plugin-next` and `eslint-config-prettier`)
-- `@repo/typescript-config`: `tsconfig.json`s used throughout the monorepo
-
-Each package/app is 100% [TypeScript](https://www.typescriptlang.org/).
-
-### Utilities
-
-This Turborepo has some additional tools already setup for you:
-
-- [TypeScript](https://www.typescriptlang.org/) for static type checking
-- [ESLint](https://eslint.org/) for code linting
-- [Prettier](https://prettier.io) for code formatting
-
-### Build
-
-To build all apps and packages, run the following command:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
+Use Node.js 24 or newer and Bun 1.4.0. Run these commands from the repository root. The tests run without PostgreSQL or model credentials.
 
 ```sh
-cd my-turborepo
-turbo build
+bun install --frozen-lockfile
+bun run --filter @repo/contracts test
+bun run --filter @repo/contracts check-types
 ```
 
-Without global `turbo`, use your package manager:
+Run `bun run dev` to start [web on port 3000](http://localhost:3000) and [docs on port 3001](http://localhost:3001). Stop both with Ctrl+C. To run just one app, use `bun run --cwd apps/web dev` or `bun run --cwd apps/docs dev`.
+
+## Architecture
+
+Bun manages the workspaces. Turborepo runs the scripts each workspace defines.
+
+| Workspace                                                                                                     | Responsibility                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [packages/contracts](packages/contracts/README.md)                                                            | TypeScript types and Zod validators for reviews, evidence, datasets, benchmark predictions, and database records                             |
+| [packages/database](packages/database/src/prisma/contract.prisma)                                             | Prisma 8 schema, generated contract, [PostgreSQL client](packages/database/src/prisma/db.ts), and [migrations](packages/database/migrations) |
+| [apps/backend](apps/backend/index.ts)                                                                         | Bun entry point reserved for the review service                                                                                              |
+| [apps/web](apps/web) and [apps/docs](apps/docs)                                                               | Next.js apps that share [UI components](packages/ui/src)                                                                                     |
+| [packages/typescript-config](packages/typescript-config) and [packages/eslint-config](packages/eslint-config) | Shared compiler and lint settings                                                                                                            |
+
+### How a review fits the data model
+
+1. **Define the scope.** A project owns repositories and versioned requirements. An analysis input pairs requirements with code before and after a change. It can also include a diff and related code.
+2. **Validate a proposed verdict.** [`validateAnalysisAgainstInput`](packages/contracts/src/validation.ts) checks the input and output together. It verifies requirement references and matches evidence quotes against the supplied source. A matching quote proves the excerpt exists. Deciding whether it violates the requirement still requires review.
+3. **Record the review.** The database links an analysis run to a pull request and a model version. Each finding points to a requirement version and can carry evidence and reviewer feedback.
+4. **Evaluate model versions.** The schema connects feedback to versioned dataset records and verification results. Training runs can produce model versions. IntentBench benchmark runs compare a model version against a dataset split and store per-record results.
+
+These steps describe the data relationships. The validators run in memory and never write to the database.
+
+| Verdict                | Required evidence                                                |
+| ---------------------- | ---------------------------------------------------------------- |
+| `PRESERVED`            | No findings or missing context within the supplied scope         |
+| `VIOLATED`             | At least one confirmed finding backed by implementation evidence |
+| `INSUFFICIENT_CONTEXT` | A specific missing detail and no confirmed findings              |
+
+See the [contracts guide](packages/contracts/README.md) for a TypeScript example and the [review tests](packages/contracts/tests/analysis-output.test.ts) for accepted and rejected outputs.
+
+## Local PostgreSQL setup
+
+Create a development database named `intentguard`. The [Prisma configuration](packages/database/prisma.config.ts) targets PostgreSQL 18. Copy [`.env.example`](packages/database/.env.example) to `packages/database/.env` if the file is absent. Set `DATABASE_URL` to your local credentials and port. The example uses port `5433`.
+
+From the repository root, confirm the connection points to your development database before running `db:init`. It creates missing schema objects and records the current contract.
 
 ```sh
-cd my-turborepo
-npx turbo build
-bun exec turbo build
-bun exec turbo build
+bun run --cwd packages/database contract:emit
+bun run db:init
+cd packages/database
+bun prisma migration status
 ```
 
-You can build a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
+The repository already includes the [initial migration](packages/database/migrations/app/20261217T1809_init). A database initialized from the current contract should report `Up to date`.
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
+### Apply or author migrations
+
+Run the following commands from `packages/database`. To bring an existing development database up to date after pulling changes, preview the route before applying it.
 
 ```sh
-turbo build --filter=docs
+bun prisma db migrate --show
+bun prisma db migrate
+bun prisma migration status
 ```
 
-Without global `turbo`:
+To author a schema change, edit `src/prisma/contract.prisma`, then run the commands below. Replace `add-review-field` with a name describing your change.
 
 ```sh
-npx turbo build --filter=docs
-bun exec turbo build --filter=docs
-bun exec turbo build --filter=docs
+bun run contract:emit
+bun prisma migration plan --name add-review-field
+bun prisma migration check
 ```
 
-### Develop
+Review the generated operations before applying them with `bun prisma db migrate`. Commit the source schema, generated `contract.json` and `contract.d.ts`, and migration files together. Keep `.env` local.
 
-To develop all apps and packages, run the following command:
+## Repository checks
 
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo dev
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo dev
-bun exec turbo dev
-bun exec turbo dev
-```
-
-You can develop a specific package by using a [filter](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters):
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo dev --filter=web
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo dev --filter=web
-bun exec turbo dev --filter=web
-bun exec turbo dev --filter=web
-```
-
-### Remote Caching
-
-> [!TIP]
-> Vercel Remote Cache is free for all plans. Get started today at [vercel.com](https://vercel.com/signup?utm_source=remote-cache-sdk&utm_campaign=free_remote_cache).
-
-Turborepo can use a technique known as [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching) to share cache artifacts across machines, enabling you to share build caches with your team and CI/CD pipelines.
-
-By default, Turborepo will cache locally. To enable Remote Caching you will need an account with Vercel. If you don't have an account you can [create one](https://vercel.com/signup?utm_source=turborepo-examples), then enter the following commands:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed (recommended):
-
-```sh
-cd my-turborepo
-turbo login
-```
-
-Without global `turbo`, use your package manager:
-
-```sh
-cd my-turborepo
-npx turbo login
-bun exec turbo login
-bun exec turbo login
-```
-
-This will authenticate the Turborepo CLI with your [Vercel account](https://vercel.com/docs/concepts/personal-accounts/overview).
-
-Next, you can link your Turborepo to your Remote Cache by running the following command from the root of your Turborepo:
-
-With [global `turbo`](https://turborepo.dev/docs/getting-started/installation#global-installation) installed:
-
-```sh
-turbo link
-```
-
-Without global `turbo`:
-
-```sh
-npx turbo link
-bun exec turbo link
-bun exec turbo link
-```
-
-## Useful Links
-
-Learn more about the power of Turborepo:
-
-- [Tasks](https://turborepo.dev/docs/crafting-your-repository/running-tasks)
-- [Caching](https://turborepo.dev/docs/crafting-your-repository/caching)
-- [Remote Caching](https://turborepo.dev/docs/core-concepts/remote-caching)
-- [Filtering](https://turborepo.dev/docs/crafting-your-repository/running-tasks#using-filters)
-- [Configuration Options](https://turborepo.dev/docs/reference/configuration)
-- [CLI Usage](https://turborepo.dev/docs/reference/command-line-reference)
+From the root, run `bun run lint`, `bun run check-types`, and `bun run build` for workspaces that define those tasks. Run the contracts tests separately with `bun run --filter @repo/contracts test`. They also compare all seven persisted enums with the Prisma schema.
